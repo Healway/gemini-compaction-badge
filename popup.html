@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemini Context Compaction Badge</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --card: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --ok: #15803d;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #18191d;
+        --card: #22242a;
+        --border: #32353f;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #3b82f6;
+        --accent-hover: #60a5fa;
+        --ok: #4ade80;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 320px;
+      padding: 14px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .header img {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      flex-shrink: 0;
+    }
+    .title {
+      font-size: 13.5px;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+    .sub {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 11px;
+      margin-bottom: 10px;
+    }
+    .card-title {
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .states {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+    }
+    .chip-green { color: #15803d; background: rgba(22,163,74,.12); border-color: rgba(22,163,74,.28); }
+    .chip-yellow { color: #b45309; background: rgba(245,158,11,.14); border-color: rgba(217,119,6,.34); }
+    .chip-red { color: #b91c1c; background: rgba(239,68,68,.12); border-color: rgba(220,38,38,.34); }
+    @media (prefers-color-scheme: dark) {
+      .chip-green { color: #4ade80; }
+      .chip-yellow { color: #fbbf24; }
+      .chip-red { color: #f87171; }
+    }
+    .hint {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin: 0 0 8px 0;
+    }
+    .btn-row {
+      display: flex;
+      gap: 6px;
+    }
+    button {
+      flex: 1;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    button:hover {
+      border-color: var(--accent);
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    button.primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .toast {
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: var(--ok);
+      min-height: 16px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <img src="icons/48.png" alt="icon" />
+    <div>
+      <div class="title">Gemini Compaction Badge</div>
+      <div class="sub">v0.2.0 · 上下文压缩次数状态条</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">三态说明</div>
+    <div class="states">
+      <span class="chip chip-green">0 次：尚未压缩</span>
+      <span class="chip chip-yellow">1 次：轻提醒</span>
+      <span class="chip chip-red">≥2 次：建议交接</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">首次使用：写入 Gemini 长期记忆</div>
+    <p class="hint">
+      复制下方规则并发送给 Gemini（或贴进「已保存的信息」），以后每次发生上下文压缩都会自动计数并隐藏标记：
+    </p>
+    <div class="btn-row">
+      <button id="copy-zh" class="primary" type="button">复制中文记忆指令</button>
+      <button id="copy-en" type="button">Copy English Rule</button>
+    </div>
+    <div id="toast" class="toast"></div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

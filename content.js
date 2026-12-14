@@ -1,0 +1,575 @@
+(() => {
+  "use strict";
+
+  const HOST_ID = "gemini-compaction-badge-host";
+  const STORAGE_KEY = "gcb_conv_state_v1";
+  const MARKER_REGEX = /\[CTX_COMPACT\]/g;
+  const HANDOFF_PROMPT =
+    "请帮我把当前对话的核心结论、已修改的文件路径、未完成事项和下一步计划整理成一份精简交接摘要，方便我新开窗口无缝继续。";
+
+  if (document.getElementById(HOST_ID)) return;
+
+  let currentConvId = getConversationId();
+  let stateMap = {};
+  let menuOpen = false;
+  let scanScheduled = false;
+  let positionRaf = null;
+
+  // ---------- 工具函数 ----------
+
+  function getConversationId() {
+    const p = location.pathname || "/";
+    const appMatch = p.match(/\/app\/([^/?#]+)/);
+    if (appMatch && appMatch[1]) return `app:${appMatch[1]}`;
+    const gemMatch = p.match(/\/gem\/[^/?#]+\/([^/?#]+)/);
+    if (gemMatch && gemMatch[1]) return `gem:${gemMatch[1]}`;
+    return `path:${p}`;
+  }
+
+  function isDarkTheme() {
+    const gbTheme = document.documentElement?.getAttribute("data-gb-theme");
+    if (gbTheme === "dark") return true;
+    if (gbTheme === "light") return false;
+    if (document.body?.classList?.contains("dark-theme")) return true;
+    return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches || false;
+  }
+
+  function getConvRecord(convId) {
+    if (!stateMap[convId]) {
+      stateMap[convId] = { detectedCount: 0, manualDelta: 0 };
+    }
+    return stateMap[convId];
+  }
+
+  function getEffectiveCount(convId) {
+    const rec = getConvRecord(convId);
+    return Math.max(0, (rec.detectedCount || 0) + (rec.manualDelta || 0));
+  }
+
+  function loadStorage() {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.get([STORAGE_KEY], (res) => {
+          stateMap = (res && res[STORAGE_KEY]) || {};
+          resolve();
+        });
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  function saveStorage() {
+    try {
+      chrome.storage.local.set({ [STORAGE_KEY]: stateMap });
+    } catch {
+      // 忽略扩展重载后的上下文失效
+    }
+  }
+
+  // ---------- Shadow DOM UI ----------
+
+  const host = document.createElement("div");
+  host.id = HOST_ID;
+  host.style.cssText = [
+    "position: fixed",
+    "z-index: 2147483640",
+    "pointer-events: none",
+    "left: 0",
+    "top: 0",
+    "width: 0",
+    "height: 0",
+  ].join(";");
+
+  const shadow = host.attachShadow({ mode: "open" });
+
+  const style = document.createElement("style");
+  style.textContent = `
+    :host {
+      all: initial;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    .gcb-wrap {
+      position: fixed;
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      user-select: none;
+      transition: right 120ms ease, top 120ms ease, bottom 120ms ease, opacity 150ms ease;
+    }
+
+    .gcb-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 23px;
+      padding: 0 11px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: 0.015em;
+      cursor: pointer;
+      border: 1px solid transparent;
+      white-space: nowrap;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.07);
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 80ms ease;
+    }
+
+    .gcb-pill:hover {
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+      transform: translateY(-0.5px);
+    }
+
+    .gcb-pill:active {
+      transform: scale(0.98);
+    }
+
+    /* 亮色主题 */
+    .gcb-wrap[data-theme="light"] .gcb-pill[data-level="green"] {
+      color: #15803d;
+      background: rgba(240, 253, 244, 0.92);
+      border-color: rgba(22, 163, 74, 0.28);
+    }
+
+    .gcb-wrap[data-theme="light"] .gcb-pill[data-level="yellow"] {
+      color: #b45309;
+      background: rgba(255, 251, 235, 0.94);
+      border-color: rgba(217, 119, 6, 0.34);
+    }
+
+    .gcb-wrap[data-theme="light"] .gcb-pill[data-level="red"] {
+      color: #b91c1c;
+      background: rgba(254, 242, 242, 0.94);
+      border-color: rgba(220, 38, 38, 0.36);
+    }
+
+    /* 暗色主题 */
+    .gcb-wrap[data-theme="dark"] .gcb-pill[data-level="green"] {
+      color: #4ade80;
+      background: rgba(20, 38, 28, 0.88);
+      border-color: rgba(74, 222, 128, 0.30);
+    }
+
+    .gcb-wrap[data-theme="dark"] .gcb-pill[data-level="yellow"] {
+      color: #fbbf24;
+      background: rgba(45, 34, 16, 0.90);
+      border-color: rgba(251, 191, 36, 0.34);
+    }
+
+    .gcb-wrap[data-theme="dark"] .gcb-pill[data-level="red"] {
+      color: #f87171;
+      background: rgba(48, 22, 24, 0.90);
+      border-color: rgba(248, 113, 113, 0.38);
+    }
+
+    /* 悬浮菜单（右对齐向上弹出） */
+    .gcb-menu {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      right: 0;
+      min-width: 224px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+      font-size: 12px;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .gcb-menu.open {
+      display: flex;
+    }
+
+    .gcb-wrap[data-theme="light"] .gcb-menu {
+      background: #ffffff;
+      color: #1f2937;
+      border: 1px solid #e5e7eb;
+    }
+
+    .gcb-wrap[data-theme="dark"] .gcb-menu {
+      background: #1f2024;
+      color: #e5e7eb;
+      border: 1px solid #35373e;
+    }
+
+    .gcb-meta {
+      font-size: 11px;
+      opacity: 0.78;
+      line-height: 1.45;
+      white-space: pre-line;
+    }
+
+    .gcb-actions {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .gcb-btn {
+      flex: 1;
+      min-width: 54px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid transparent;
+      text-align: center;
+    }
+
+    .gcb-wrap[data-theme="light"] .gcb-btn {
+      background: #f3f4f6;
+      color: #111827;
+      border-color: #e5e7eb;
+    }
+    .gcb-wrap[data-theme="light"] .gcb-btn:hover {
+      background: #e5e7eb;
+    }
+
+    .gcb-wrap[data-theme="dark"] .gcb-btn {
+      background: #2c2e34;
+      color: #f3f4f6;
+      border-color: #3f424a;
+    }
+    .gcb-wrap[data-theme="dark"] .gcb-btn:hover {
+      background: #3a3d45;
+    }
+
+    .gcb-btn-primary {
+      width: 100%;
+      flex: none;
+    }
+
+    .gcb-toast {
+      font-size: 11px;
+      color: #16a34a;
+      min-height: 14px;
+    }
+    .gcb-wrap[data-theme="dark"] .gcb-toast {
+      color: #4ade80;
+    }
+  `;
+
+  const wrap = document.createElement("div");
+  wrap.className = "gcb-wrap";
+  wrap.setAttribute("data-theme", isDarkTheme() ? "dark" : "light");
+
+  const pill = document.createElement("button");
+  pill.type = "button";
+  pill.className = "gcb-pill";
+  pill.setAttribute("data-level", "green");
+  pill.title = "点击查看详情、手动修正次数或复制交接提示词";
+
+  const label = document.createElement("span");
+  label.textContent = "本对话尚未压缩";
+  pill.append(label);
+
+  const menu = document.createElement("div");
+  menu.className = "gcb-menu";
+
+  const meta = document.createElement("div");
+  meta.className = "gcb-meta";
+
+  const actions = document.createElement("div");
+  actions.className = "gcb-actions";
+
+  const btnInc = document.createElement("button");
+  btnInc.type = "button";
+  btnInc.className = "gcb-btn";
+  btnInc.textContent = "+1 次";
+
+  const btnDec = document.createElement("button");
+  btnDec.type = "button";
+  btnDec.className = "gcb-btn";
+  btnDec.textContent = "-1 次";
+
+  const btnReset = document.createElement("button");
+  btnReset.type = "button";
+  btnReset.className = "gcb-btn";
+  btnReset.textContent = "归零";
+
+  actions.append(btnInc, btnDec, btnReset);
+
+  const btnCopy = document.createElement("button");
+  btnCopy.type = "button";
+  btnCopy.className = "gcb-btn gcb-btn-primary";
+  btnCopy.textContent = "复制交接摘要提示词";
+
+  const toast = document.createElement("div");
+  toast.className = "gcb-toast";
+
+  menu.append(meta, actions, btnCopy, toast);
+  wrap.append(pill, menu);
+  shadow.append(style, wrap);
+  document.documentElement.appendChild(host);
+
+  // ---------- 渲染与交互 ----------
+
+  function renderUI() {
+    wrap.setAttribute("data-theme", isDarkTheme() ? "dark" : "light");
+    const rec = getConvRecord(currentConvId);
+    const total = getEffectiveCount(currentConvId);
+
+    if (total <= 0) {
+      pill.setAttribute("data-level", "green");
+      label.textContent = "本对话尚未压缩";
+    } else if (total === 1) {
+      pill.setAttribute("data-level", "yellow");
+      label.textContent = "已压缩 1 次";
+    } else {
+      pill.setAttribute("data-level", "red");
+      label.textContent = `已压缩 ${total} 次 · 建议交接`;
+    }
+
+    const shortId =
+      currentConvId.length > 26 ? `${currentConvId.slice(0, 26)}…` : currentConvId;
+    meta.textContent = `会话：${shortId}\n自动识别：${rec.detectedCount || 0} 次 ｜ 手动修正：${
+      rec.manualDelta >= 0 ? `+${rec.manualDelta || 0}` : rec.manualDelta
+    } 次`;
+  }
+
+  function showToast(msg) {
+    toast.textContent = msg;
+    setTimeout(() => {
+      if (toast.textContent === msg) toast.textContent = "";
+    }, 1800);
+  }
+
+  pill.addEventListener("click", (e) => {
+    e.stopPropagation();
+    menuOpen = !menuOpen;
+    menu.classList.toggle("open", menuOpen);
+    renderUI();
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!menuOpen) return;
+    const path = e.composedPath ? e.composedPath() : [];
+    if (!path.includes(host)) {
+      menuOpen = false;
+      menu.classList.remove("open");
+    }
+  });
+
+  btnInc.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rec = getConvRecord(currentConvId);
+    rec.manualDelta = (rec.manualDelta || 0) + 1;
+    saveStorage();
+    renderUI();
+  });
+
+  btnDec.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rec = getConvRecord(currentConvId);
+    if (getEffectiveCount(currentConvId) > 0) {
+      rec.manualDelta = (rec.manualDelta || 0) - 1;
+      saveStorage();
+      renderUI();
+    }
+  });
+
+  btnReset.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rec = getConvRecord(currentConvId);
+    rec.manualDelta = -(rec.detectedCount || 0);
+    saveStorage();
+    renderUI();
+    showToast("已归零");
+  });
+
+  btnCopy.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(HANDOFF_PROMPT);
+      showToast("已复制，直接粘贴发送即可");
+    } catch {
+      showToast("复制失败，请手动复制");
+    }
+  });
+
+  // ---------- 智能定位：位于 Gemini-Bridge 底部胶囊正下方、右对齐 ----------
+
+  function updatePosition() {
+    const badgeHeight = 23;
+    const gap = 5;
+    const bridgeBottom = document.querySelector('[data-gemini-bridge-host="bottom"]');
+
+    if (bridgeBottom) {
+      const rect = bridgeBottom.getBoundingClientRect();
+      if (rect.width >= 160 && rect.height >= 24 && rect.bottom > 0 && rect.top < window.innerHeight) {
+        const rightOffset = Math.max(12, Math.round(window.innerWidth - rect.right));
+        const belowTop = Math.round(rect.bottom + gap);
+
+        wrap.style.left = "auto";
+        wrap.style.right = `${rightOffset}px`;
+
+        if (belowTop + badgeHeight <= window.innerHeight - 4) {
+          wrap.style.top = `${belowTop}px`;
+          wrap.style.bottom = "auto";
+        } else {
+          // 若底部贴边空间不足，则紧贴视口底边并保持与 Bridge 右对齐
+          wrap.style.top = "auto";
+          wrap.style.bottom = "4px";
+        }
+        wrap.style.opacity = "1";
+        return;
+      }
+    }
+
+    // 兜底：无 Bridge 底部条时，吸附在输入框右下角正下方
+    const inputArea =
+      document.querySelector("input-area-v2") ||
+      document.querySelector(".input-area-container");
+    if (inputArea) {
+      const rect = inputArea.getBoundingClientRect();
+      if (rect.width > 200 && rect.bottom > 40) {
+        const rightOffset = Math.max(12, Math.round(window.innerWidth - rect.right));
+        wrap.style.left = "auto";
+        wrap.style.right = `${rightOffset}px`;
+        if (rect.bottom + gap + badgeHeight <= window.innerHeight - 4) {
+          wrap.style.top = `${Math.round(rect.bottom + gap)}px`;
+          wrap.style.bottom = "auto";
+        } else {
+          wrap.style.top = "auto";
+          wrap.style.bottom = "6px";
+        }
+        wrap.style.opacity = "1";
+        return;
+      }
+    }
+
+    wrap.style.left = "auto";
+    wrap.style.right = "18px";
+    wrap.style.top = "auto";
+    wrap.style.bottom = "10px";
+    wrap.style.opacity = "1";
+  }
+
+  function schedulePositionUpdate() {
+    if (positionRaf) return;
+    positionRaf = requestAnimationFrame(() => {
+      positionRaf = null;
+      updatePosition();
+    });
+  }
+
+  // ---------- 扫描 [CTX_COMPACT] 标记并优雅隐藏 ----------
+
+  function getResponseContainers() {
+    const nodes = document.querySelectorAll(
+      "model-response, .model-response-text, message-content"
+    );
+    if (nodes.length > 0) {
+      const arr = Array.from(nodes);
+      return arr.filter((el) => !arr.some((other) => other !== el && other.contains(el)));
+    }
+    return [];
+  }
+
+  function hideMarkersInElement(el) {
+    let foundInThisResponse = false;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.includes("[CTX_COMPACT]")) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        const parentTag = node.parentElement?.closest("code, pre");
+        if (parentTag) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+
+    const textNodes = [];
+    let n;
+    while ((n = walker.nextNode())) {
+      textNodes.push(n);
+    }
+
+    for (const tn of textNodes) {
+      foundInThisResponse = true;
+      tn.nodeValue = tn.nodeValue.replace(MARKER_REGEX, "").replace(/[ \t]+$/g, "");
+    }
+
+    return foundInThisResponse;
+  }
+
+  function scanResponses() {
+    scanScheduled = false;
+
+    const newConvId = getConversationId();
+    if (newConvId !== currentConvId) {
+      currentConvId = newConvId;
+      menuOpen = false;
+      menu.classList.remove("open");
+    }
+
+    const containers = getResponseContainers();
+    let markedResponses = 0;
+
+    for (const el of containers) {
+      if (el.getAttribute("data-gcb-compact-hit") === "1") {
+        markedResponses += 1;
+        continue;
+      }
+      if (hideMarkersInElement(el)) {
+        el.setAttribute("data-gcb-compact-hit", "1");
+        markedResponses += 1;
+      }
+    }
+
+    const rec = getConvRecord(currentConvId);
+    if (markedResponses > (rec.detectedCount || 0)) {
+      rec.detectedCount = markedResponses;
+      saveStorage();
+    }
+
+    renderUI();
+    schedulePositionUpdate();
+  }
+
+  function scheduleScan() {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    setTimeout(scanResponses, 250);
+  }
+
+  // ---------- 启动监听 ----------
+
+  async function init() {
+    await loadStorage();
+    renderUI();
+    updatePosition();
+    scheduleScan();
+
+    const observer = new MutationObserver(() => {
+      scheduleScan();
+      schedulePositionUpdate();
+    });
+    observer.observe(document.body || document.documentElement, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+
+    window.addEventListener("resize", schedulePositionUpdate, { passive: true });
+    window.addEventListener("scroll", schedulePositionUpdate, { passive: true, capture: true });
+
+    setInterval(() => {
+      const id = getConversationId();
+      if (id !== currentConvId) {
+        currentConvId = id;
+        renderUI();
+        scheduleScan();
+      }
+      schedulePositionUpdate();
+    }, 1000);
+  }
+
+  init();
+})();
