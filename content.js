@@ -35,10 +35,14 @@
   }
 
   function getConvRecord(convId) {
-    if (!stateMap[convId]) {
-      stateMap[convId] = { detectedCount: 0, manualDelta: 0 };
-    }
+    if (!stateMap[convId]) stateMap[convId] = { detectedCount: 0, manualDelta: 0, seenKeys: [] };
+    else if (!Array.isArray(stateMap[convId].seenKeys)) stateMap[convId].seenKeys = [];
     return stateMap[convId];
+  }
+  function hashText(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i += 1) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36);
   }
 
   function getEffectiveCount(convId) {
@@ -461,74 +465,70 @@
 
   // ---------- 扫描 [CTX_COMPACT] 标记并优雅隐藏 ----------
 
+  const RESP_SEL = "model-response, .model-response-text, message-content, [data-test-id='model-response'], structured-content-container, .response-container";
+  const IGNORE_SEL = `code, pre, textarea, input, [contenteditable='true'], #${HOST_ID}, user-query, .user-query-container, user-query-content`;
+
   function getResponseContainers() {
-    const nodes = document.querySelectorAll(
-      "model-response, .model-response-text, message-content"
-    );
-    if (nodes.length > 0) {
-      const arr = Array.from(nodes);
-      return arr.filter((el) => !arr.some((other) => other !== el && other.contains(el)));
-    }
-    return [];
+    const a = Array.from(document.querySelectorAll(RESP_SEL));
+    return a.filter((el) => !a.some((o) => o !== el && o.contains(el)));
   }
 
-  function hideMarkersInElement(el) {
-    let foundInThisResponse = false;
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        if (!node.nodeValue || !node.nodeValue.includes("[CTX_COMPACT]")) {
-          return NodeFilter.FILTER_REJECT;
-        }
-        const parentTag = node.parentElement?.closest("code, pre");
-        if (parentTag) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
+  function getFp(el) {
+    let fp = el.getAttribute("data-gcb-fp");
+    if (fp) return fp;
+    const id = el.id || el.getAttribute("data-message-id") || el.closest("[data-turn-id]")?.getAttribute("data-turn-id");
+    fp = id ? `id:${id}` : `txt:${hashText((el.innerText || el.textContent || "").replace(MARKER_REGEX, "").replace(/\s+/g, " ").trim().slice(0, 140) || String(Date.now()))}`;
+    el.setAttribute("data-gcb-fp", fp);
+    return fp;
+  }
+
+  function stripNode(tn) {
+    const p = tn.parentElement;
+    tn.nodeValue = tn.nodeValue.replace(MARKER_REGEX, "").replace(/[ \t]+$/g, "");
+    if (p && /^(P|DIV|SPAN)$/.test(p.tagName) && !p.children.length && !(p.textContent || "").trim()) {
+      p.style.display = "none";
+    }
+  }
+
+  function collectNodes(root) {
+    const out = [];
+    if (!root) return out;
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (!n.nodeValue || !n.nodeValue.includes("[CTX_COMPACT]")) return NodeFilter.FILTER_REJECT;
+        return n.parentElement?.closest(IGNORE_SEL) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
       },
     });
-
-    const textNodes = [];
     let n;
-    while ((n = walker.nextNode())) {
-      textNodes.push(n);
-    }
-
-    for (const tn of textNodes) {
-      foundInThisResponse = true;
-      tn.nodeValue = tn.nodeValue.replace(MARKER_REGEX, "").replace(/[ \t]+$/g, "");
-    }
-
-    return foundInThisResponse;
+    while ((n = w.nextNode())) out.push(n);
+    return out;
   }
 
   function scanResponses() {
     scanScheduled = false;
-
-    const newConvId = getConversationId();
-    if (newConvId !== currentConvId) {
-      currentConvId = newConvId;
-      menuOpen = false;
-      menu.classList.remove("open");
-    }
-
-    const containers = getResponseContainers();
-    let markedResponses = 0;
-
-    for (const el of containers) {
-      if (el.getAttribute("data-gcb-compact-hit") === "1") {
-        markedResponses += 1;
-        continue;
-      }
-      if (hideMarkersInElement(el)) {
-        el.setAttribute("data-gcb-compact-hit", "1");
-        markedResponses += 1;
-      }
-    }
-
+    const cid = getConversationId();
+    if (cid !== currentConvId) { currentConvId = cid; menuOpen = false; menu.classList.remove("open"); }
     const rec = getConvRecord(currentConvId);
-    if (markedResponses > (rec.detectedCount || 0)) {
-      rec.detectedCount = markedResponses;
-      saveStorage();
+    let marked = 0, changed = false;
+    const mark = (el) => {
+      el.setAttribute("data-gcb-compact-hit", "1");
+      const fp = getFp(el);
+      if (!rec.seenKeys.includes(fp)) { rec.seenKeys.push(fp); changed = true; }
+    };
+    for (const el of getResponseContainers()) {
+      const ns = collectNodes(el);
+      ns.forEach(stripNode);
+      if (ns.length || el.getAttribute("data-gcb-compact-hit") === "1") { marked += 1; mark(el); }
     }
-
+    for (const tn of collectNodes(document.body)) {
+      const p = tn.parentElement;
+      const own = p?.closest(RESP_SEL) || p?.closest("article, section, [role='region'], .conversation-container") || p;
+      stripNode(tn);
+      if (own) mark(own);
+    }
+    const next = Math.max(rec.detectedCount || 0, rec.seenKeys.length, marked);
+    if (next !== (rec.detectedCount || 0)) { rec.detectedCount = next; changed = true; }
+    if (changed) saveStorage();
     renderUI();
     schedulePositionUpdate();
   }
