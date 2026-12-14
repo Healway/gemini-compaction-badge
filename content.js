@@ -466,7 +466,7 @@
   // ---------- 扫描 [CTX_COMPACT] 标记并优雅隐藏 ----------
 
   const RESP_SEL = "model-response, .model-response-text, message-content, [data-test-id='model-response'], structured-content-container, .response-container";
-  const IGNORE_SEL = `code, pre, textarea, input, [contenteditable='true'], #${HOST_ID}, user-query, .user-query-container, user-query-content`;
+  const IGNORE_SEL = `pre, textarea, input, [contenteditable='true'], #${HOST_ID}, user-query, .user-query-container, user-query-content`;
 
   function getResponseContainers() {
     const a = Array.from(document.querySelectorAll(RESP_SEL));
@@ -482,7 +482,31 @@
     return fp;
   }
 
+  function isAllowedCodeMarker(tn) {
+    const codeEl = tn.parentElement?.closest("code");
+    if (!codeEl) return true;
+    if (codeEl.closest("pre")) return false;
+    if ((codeEl.textContent || "").trim() !== "[CTX_COMPACT]") return false;
+    const block = codeEl.closest("p, div, li") || codeEl.parentElement;
+    const blockText = (block?.textContent || "").trim();
+    return blockText.startsWith("[CTX_COMPACT]") || blockText.endsWith("[CTX_COMPACT]");
+  }
+
   function stripNode(tn) {
+    const codeEl = tn.parentElement?.closest("code");
+    if (codeEl && (codeEl.textContent || "").trim() === "[CTX_COMPACT]") {
+      const nextSib = codeEl.nextSibling;
+      codeEl.style.display = "none";
+      codeEl.textContent = "";
+      if (nextSib && nextSib.nodeType === Node.TEXT_NODE) {
+        nextSib.nodeValue = nextSib.nodeValue.replace(/^[ \t]+/, "");
+      }
+      const blk = codeEl.parentElement;
+      if (blk && /^(P|DIV|SPAN)$/.test(blk.tagName) && !(blk.textContent || "").trim()) {
+        blk.style.display = "none";
+      }
+      return;
+    }
     const p = tn.parentElement;
     tn.nodeValue = tn.nodeValue.replace(MARKER_REGEX, "").replace(/[ \t]+$/g, "");
     if (p && /^(P|DIV|SPAN)$/.test(p.tagName) && !p.children.length && !(p.textContent || "").trim()) {
@@ -496,7 +520,8 @@
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(n) {
         if (!n.nodeValue || !n.nodeValue.includes("[CTX_COMPACT]")) return NodeFilter.FILTER_REJECT;
-        return n.parentElement?.closest(IGNORE_SEL) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+        if (n.parentElement?.closest(IGNORE_SEL)) return NodeFilter.FILTER_REJECT;
+        return isAllowedCodeMarker(n) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       },
     });
     let n;
