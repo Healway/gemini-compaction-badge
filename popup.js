@@ -8,6 +8,11 @@
     "Please remember this rule: whenever a long Gemini Web conversation triggers context compaction (condensing earlier turns into a summary), briefly let me know in one sentence on that turn and append the exact literal marker [CTX_COMPACT] at the very end of that reply (outside code blocks). Only emit [CTX_COMPACT] once per newly observed compaction turn.";
 
   const toastEl = document.getElementById("toast");
+  const versionEl = document.getElementById("ext-version");
+  const manifestVersion = chrome?.runtime?.getManifest?.()?.version;
+  if (versionEl && manifestVersion) {
+    versionEl.textContent = `v${manifestVersion}`;
+  }
 
   function showToast(text) {
     toastEl.textContent = text;

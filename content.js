@@ -2,7 +2,9 @@
   "use strict";
 
   const HOST_ID = "gemini-compaction-badge-host";
-  const STORAGE_KEY = "gcb_conv_state_v1";
+  const LEGACY_STORAGE_KEY = "gcb_conv_state_v1";
+  const MIGRATED_KEY = "gcb_migrated_v2";
+  const CONV_KEY_PREFIX = "gcb_v2:";
   const MARKER_REGEX = /\[CTX_COMPACT\]/g;
   const HANDOFF_PROMPT =
     "请帮我把当前对话的核心结论、已修改的文件路径、未完成事项和下一步计划整理成一份精简交接摘要，方便我新开窗口无缝继续。";
@@ -10,7 +12,9 @@
   if (document.getElementById(HOST_ID)) return;
 
   let currentConvId = getConversationId();
-  let stateMap = {};
+  const recordsByConvId = {};
+  const loadedConvIds = new Set();
+  const pendingLoads = new Map();
   let menuOpen = false;
   let scanScheduled = false;
   let positionRaf = null;
@@ -34,11 +38,25 @@
     return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches || false;
   }
 
-  function getConvRecord(convId) {
-    if (!stateMap[convId]) stateMap[convId] = { detectedCount: 0, manualDelta: 0, seenKeys: [] };
-    else if (!Array.isArray(stateMap[convId].seenKeys)) stateMap[convId].seenKeys = [];
-    return stateMap[convId];
+  function convStorageKey(convId) {
+    return `${CONV_KEY_PREFIX}${convId}`;
   }
+
+  function normalizeRecord(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const detectedCount = Number.isFinite(src.detectedCount) ? Math.max(0, src.detectedCount) : 0;
+    const manualDelta = Number.isFinite(src.manualDelta) ? src.manualDelta : 0;
+    const seenKeys = Array.isArray(src.seenKeys)
+      ? Array.from(new Set(src.seenKeys.filter((k) => typeof k === "string" && k)))
+      : [];
+    return { detectedCount, manualDelta, seenKeys };
+  }
+
+  function getConvRecord(convId) {
+    if (!recordsByConvId[convId]) recordsByConvId[convId] = normalizeRecord(null);
+    return recordsByConvId[convId];
+  }
+
   function hashText(str) {
     let h = 2166136261;
     for (let i = 0; i < str.length; i += 1) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -50,25 +68,88 @@
     return Math.max(0, (rec.detectedCount || 0) + (rec.manualDelta || 0));
   }
 
-  function loadStorage() {
+  function storageGet(keys) {
     return new Promise((resolve) => {
       try {
-        chrome.storage.local.get([STORAGE_KEY], (res) => {
-          stateMap = (res && res[STORAGE_KEY]) || {};
-          resolve();
-        });
+        chrome.storage.local.get(keys, (res) => resolve(res || {}));
+      } catch {
+        resolve({});
+      }
+    });
+  }
+
+  function storageSet(obj) {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.set(obj, () => resolve());
       } catch {
         resolve();
       }
     });
   }
 
-  function saveStorage() {
-    try {
-      chrome.storage.local.set({ [STORAGE_KEY]: stateMap });
-    } catch {
-      // 忽略扩展重载后的上下文失效
+  async function migrateLegacyStorageIfNeeded() {
+    const metaRes = await storageGet([MIGRATED_KEY, LEGACY_STORAGE_KEY]);
+    if (metaRes[MIGRATED_KEY]) return;
+    const legacy = metaRes[LEGACY_STORAGE_KEY];
+    if (legacy && typeof legacy === "object") {
+      const convIds = Object.keys(legacy);
+      if (convIds.length) {
+        const targetKeys = convIds.map(convStorageKey);
+        const existing = await storageGet(targetKeys);
+        const toWrite = {};
+        for (const cid of convIds) {
+          const key = convStorageKey(cid);
+          if (existing[key] === undefined && legacy[cid] && typeof legacy[cid] === "object") {
+            toWrite[key] = normalizeRecord(legacy[cid]);
+          }
+        }
+        toWrite[MIGRATED_KEY] = true;
+        await storageSet(toWrite);
+        return;
+      }
     }
+    await storageSet({ [MIGRATED_KEY]: true });
+  }
+
+  function ensureConvLoaded(convId) {
+    if (loadedConvIds.has(convId)) return Promise.resolve(getConvRecord(convId));
+    if (pendingLoads.has(convId)) return pendingLoads.get(convId);
+    const key = convStorageKey(convId);
+    const p = storageGet([key]).then((res) => {
+      if (!loadedConvIds.has(convId)) {
+        recordsByConvId[convId] = normalizeRecord(res[key]);
+        loadedConvIds.add(convId);
+      }
+      pendingLoads.delete(convId);
+      return recordsByConvId[convId];
+    });
+    pendingLoads.set(convId, p);
+    return p;
+  }
+
+  function saveConvRecord(convId) {
+    const rec = normalizeRecord(recordsByConvId[convId]);
+    recordsByConvId[convId] = rec;
+    loadedConvIds.add(convId);
+    storageSet({
+      [convStorageKey(convId)]: {
+        detectedCount: rec.detectedCount,
+        manualDelta: rec.manualDelta,
+        seenKeys: rec.seenKeys.slice(),
+      },
+    });
+  }
+
+  async function syncConvSwitch(nextConvId) {
+    if (nextConvId === currentConvId && loadedConvIds.has(nextConvId)) return;
+    currentConvId = nextConvId;
+    menuOpen = false;
+    menu.classList.remove("open");
+    await ensureConvLoaded(nextConvId);
+    if (currentConvId !== nextConvId) return;
+    renderUI();
+    scheduleScan();
   }
 
   // ---------- Shadow DOM UI ----------
@@ -360,29 +441,32 @@
     }
   });
 
-  btnInc.addEventListener("click", (e) => {
+  btnInc.addEventListener("click", async (e) => {
     e.stopPropagation();
-    const rec = getConvRecord(currentConvId);
+    const cid = currentConvId;
+    const rec = await ensureConvLoaded(cid);
     rec.manualDelta = (rec.manualDelta || 0) + 1;
-    saveStorage();
+    saveConvRecord(cid);
     renderUI();
   });
 
-  btnDec.addEventListener("click", (e) => {
+  btnDec.addEventListener("click", async (e) => {
     e.stopPropagation();
-    const rec = getConvRecord(currentConvId);
-    if (getEffectiveCount(currentConvId) > 0) {
+    const cid = currentConvId;
+    const rec = await ensureConvLoaded(cid);
+    if (getEffectiveCount(cid) > 0) {
       rec.manualDelta = (rec.manualDelta || 0) - 1;
-      saveStorage();
+      saveConvRecord(cid);
       renderUI();
     }
   });
 
-  btnReset.addEventListener("click", (e) => {
+  btnReset.addEventListener("click", async (e) => {
     e.stopPropagation();
-    const rec = getConvRecord(currentConvId);
+    const cid = currentConvId;
+    const rec = await ensureConvLoaded(cid);
     rec.manualDelta = -(rec.detectedCount || 0);
-    saveStorage();
+    saveConvRecord(cid);
     renderUI();
     showToast("已归零");
   });
@@ -532,8 +616,20 @@
   function scanResponses() {
     scanScheduled = false;
     const cid = getConversationId();
-    if (cid !== currentConvId) { currentConvId = cid; menuOpen = false; menu.classList.remove("open"); }
-    const rec = getConvRecord(currentConvId);
+    if (cid !== currentConvId) {
+      syncConvSwitch(cid);
+      return;
+    }
+    if (!loadedConvIds.has(cid)) {
+      ensureConvLoaded(cid).then(() => {
+        if (currentConvId === cid) {
+          renderUI();
+          scheduleScan();
+        }
+      });
+      return;
+    }
+    const rec = getConvRecord(cid);
     let marked = 0, changed = false;
     const mark = (el) => {
       el.setAttribute("data-gcb-compact-hit", "1");
@@ -553,7 +649,7 @@
     }
     const next = Math.max(rec.detectedCount || 0, rec.seenKeys.length, marked);
     if (next !== (rec.detectedCount || 0)) { rec.detectedCount = next; changed = true; }
-    if (changed) saveStorage();
+    if (changed) saveConvRecord(cid);
     renderUI();
     schedulePositionUpdate();
   }
@@ -567,10 +663,28 @@
   // ---------- 启动监听 ----------
 
   async function init() {
-    await loadStorage();
+    await migrateLegacyStorageIfNeeded();
+    await ensureConvLoaded(currentConvId);
     renderUI();
     updatePosition();
     scheduleScan();
+
+    try {
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== "local" || !changes) return;
+        let affectsCurrent = false;
+        for (const [key, change] of Object.entries(changes)) {
+          if (!key.startsWith(CONV_KEY_PREFIX)) continue;
+          const cid = key.slice(CONV_KEY_PREFIX.length);
+          recordsByConvId[cid] = normalizeRecord(change.newValue);
+          loadedConvIds.add(cid);
+          if (cid === currentConvId) affectsCurrent = true;
+        }
+        if (affectsCurrent) renderUI();
+      });
+    } catch {
+      // 忽略扩展上下文失效
+    }
 
     const observer = new MutationObserver(() => {
       scheduleScan();
@@ -588,9 +702,7 @@
     setInterval(() => {
       const id = getConversationId();
       if (id !== currentConvId) {
-        currentConvId = id;
-        renderUI();
-        scheduleScan();
+        syncConvSwitch(id);
       }
       schedulePositionUpdate();
     }, 1000);
