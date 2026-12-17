@@ -481,54 +481,71 @@
     }
   });
 
-  // ---------- 智能定位：位于 Gemini-Bridge 底部胶囊正下方、右对齐 ----------
+  // ---------- 智能定位：输入框底部工具栏空白处（模型选择器左侧，避开 Gemini-Bridge） ----------
+
+  let observedInputEl = null;
+  const inputResizeObserver =
+    typeof ResizeObserver === "function" ? new ResizeObserver(() => schedulePositionUpdate()) : null;
+
+  function findInputArea() {
+    return (
+      document.querySelector("input-area-v2") ||
+      document.querySelector(".input-area-container") ||
+      document.querySelector("rich-textarea")?.closest("form, .text-input-field, div")
+    );
+  }
 
   function updatePosition() {
-    const badgeHeight = 23;
-    const gap = 5;
-    const bridgeBottom = document.querySelector('[data-gemini-bridge-host="bottom"]');
+    const pillRect = pill.getBoundingClientRect();
+    const badgeH = Math.round(pillRect.height || 24);
+    const badgeW = Math.round(pillRect.width || 110);
+    const inputArea = findInputArea();
 
-    if (bridgeBottom) {
-      const rect = bridgeBottom.getBoundingClientRect();
-      if (rect.width >= 160 && rect.height >= 24 && rect.bottom > 0 && rect.top < window.innerHeight) {
-        const rightOffset = Math.max(12, Math.round(window.innerWidth - rect.right));
-        const belowTop = Math.round(rect.bottom + gap);
-
-        wrap.style.left = "auto";
-        wrap.style.right = `${rightOffset}px`;
-
-        if (belowTop + badgeHeight <= window.innerHeight - 4) {
-          wrap.style.top = `${belowTop}px`;
-          wrap.style.bottom = "auto";
-        } else {
-          // 若底部贴边空间不足，则紧贴视口底边并保持与 Bridge 右对齐
-          wrap.style.top = "auto";
-          wrap.style.bottom = "4px";
-        }
-        wrap.style.opacity = "1";
-        return;
-      }
+    if (inputResizeObserver && inputArea && inputArea !== observedInputEl) {
+      if (observedInputEl) inputResizeObserver.unobserve(observedInputEl);
+      inputResizeObserver.observe(inputArea);
+      observedInputEl = inputArea;
     }
 
-    // 兜底：无 Bridge 底部条时，吸附在输入框右下角正下方
-    const inputArea =
-      document.querySelector("input-area-v2") ||
-      document.querySelector(".input-area-container");
     if (inputArea) {
-      const rect = inputArea.getBoundingClientRect();
-      if (rect.width > 200 && rect.bottom > 40) {
-        const rightOffset = Math.max(12, Math.round(window.innerWidth - rect.right));
-        wrap.style.left = "auto";
-        wrap.style.right = `${rightOffset}px`;
-        if (rect.bottom + gap + badgeHeight <= window.innerHeight - 4) {
-          wrap.style.top = `${Math.round(rect.bottom + gap)}px`;
-          wrap.style.bottom = "auto";
-        } else {
-          wrap.style.top = "auto";
-          wrap.style.bottom = "6px";
+      const iRect = inputArea.getBoundingClientRect();
+      if (iRect.width > 240 && iRect.height >= 40 && iRect.bottom > 40 && iRect.top < window.innerHeight) {
+        const btns = Array.from(inputArea.querySelectorAll("button, [role='button']"))
+          .map((el) => el.getBoundingClientRect())
+          .filter(
+            (r) =>
+              r.width >= 16 && r.height >= 18 && r.height <= 56 &&
+              r.bottom <= iRect.bottom + 6 && r.top >= iRect.bottom - 64 &&
+              r.left >= iRect.left - 4 && r.right <= iRect.right + 4
+          );
+
+        const midX = iRect.left + iRect.width * 0.45;
+        const leftBtns = btns.filter((r) => r.left < midX);
+        const rightBtns = btns.filter((r) => r.left >= midX);
+
+        if (rightBtns.length > 0) {
+          const rightLeft = Math.min(...rightBtns.map((r) => r.left));
+          const leftRight = leftBtns.length ? Math.max(...leftBtns.map((r) => r.right)) : iRect.left + 16;
+          if (rightLeft - leftRight >= badgeW + 16) {
+            const centerY = rightBtns.reduce((acc, r) => acc + (r.top + r.bottom) / 2, 0) / rightBtns.length;
+            wrap.style.left = "auto";
+            wrap.style.right = `${Math.max(12, Math.round(window.innerWidth - rightLeft + 10))}px`;
+            wrap.style.top = `${Math.max(8, Math.round(centerY - badgeH / 2))}px`;
+            wrap.style.bottom = "auto";
+            wrap.style.opacity = "1";
+            return;
+          }
         }
-        wrap.style.opacity = "1";
-        return;
+
+        const aboveTop = Math.round(iRect.top - badgeH - 6);
+        if (aboveTop >= 8) {
+          wrap.style.left = "auto";
+          wrap.style.right = `${Math.max(12, Math.round(window.innerWidth - iRect.right))}px`;
+          wrap.style.top = `${aboveTop}px`;
+          wrap.style.bottom = "auto";
+          wrap.style.opacity = "1";
+          return;
+        }
       }
     }
 
