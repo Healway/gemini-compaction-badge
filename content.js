@@ -188,24 +188,25 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      height: 23px;
+      height: 24px;
       padding: 0 11px;
       border-radius: 999px;
       font-size: 11.5px;
-      font-weight: 600;
+      font-weight: 500;
       line-height: 1;
       letter-spacing: 0.015em;
       cursor: pointer;
       border: 1px solid transparent;
       white-space: nowrap;
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.07);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
       transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 80ms ease;
     }
 
     .gcb-pill:hover {
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+      filter: brightness(0.98);
       transform: translateY(-0.5px);
     }
 
@@ -213,42 +214,42 @@
       transform: scale(0.98);
     }
 
-    /* 亮色主题 */
+    /* 亮色主题（低饱和半透明，贴近原生工具栏质感） */
     .gcb-wrap[data-theme="light"] .gcb-pill[data-level="green"] {
-      color: #15803d;
-      background: rgba(240, 253, 244, 0.92);
-      border-color: rgba(22, 163, 74, 0.28);
+      color: rgba(56, 94, 72, 0.88);
+      background: rgba(232, 240, 235, 0.56);
+      border-color: rgba(82, 122, 98, 0.26);
     }
 
     .gcb-wrap[data-theme="light"] .gcb-pill[data-level="yellow"] {
-      color: #b45309;
-      background: rgba(255, 251, 235, 0.94);
-      border-color: rgba(217, 119, 6, 0.34);
+      color: rgba(133, 88, 32, 0.92);
+      background: rgba(247, 241, 229, 0.68);
+      border-color: rgba(168, 120, 52, 0.30);
     }
 
     .gcb-wrap[data-theme="light"] .gcb-pill[data-level="red"] {
-      color: #b91c1c;
-      background: rgba(254, 242, 242, 0.94);
-      border-color: rgba(220, 38, 38, 0.36);
+      color: rgba(158, 56, 56, 0.94);
+      background: rgba(250, 236, 236, 0.72);
+      border-color: rgba(186, 74, 74, 0.32);
     }
 
     /* 暗色主题 */
     .gcb-wrap[data-theme="dark"] .gcb-pill[data-level="green"] {
-      color: #4ade80;
-      background: rgba(20, 38, 28, 0.88);
-      border-color: rgba(74, 222, 128, 0.30);
+      color: rgba(148, 189, 164, 0.90);
+      background: rgba(34, 48, 40, 0.56);
+      border-color: rgba(134, 179, 152, 0.24);
     }
 
     .gcb-wrap[data-theme="dark"] .gcb-pill[data-level="yellow"] {
-      color: #fbbf24;
-      background: rgba(45, 34, 16, 0.90);
-      border-color: rgba(251, 191, 36, 0.34);
+      color: rgba(224, 186, 114, 0.92);
+      background: rgba(52, 43, 28, 0.64);
+      border-color: rgba(214, 172, 96, 0.28);
     }
 
     .gcb-wrap[data-theme="dark"] .gcb-pill[data-level="red"] {
-      color: #f87171;
-      background: rgba(48, 22, 24, 0.90);
-      border-color: rgba(248, 113, 113, 0.38);
+      color: rgba(226, 134, 134, 0.94);
+      background: rgba(56, 32, 34, 0.68);
+      border-color: rgba(218, 116, 116, 0.32);
     }
 
     /* 悬浮菜单（右对齐向上弹出） */
@@ -528,19 +529,41 @@
           const leftRight = leftBtns.length ? Math.max(...leftBtns.map((r) => r.right)) : iRect.left + 16;
           if (rightLeft - leftRight >= badgeW + 16) {
             const centerY = rightBtns.reduce((acc, r) => acc + (r.top + r.bottom) / 2, 0) / rightBtns.length;
-            wrap.style.left = "auto";
-            wrap.style.right = `${Math.max(12, Math.round(window.innerWidth - rightLeft + 10))}px`;
-            wrap.style.top = `${Math.max(8, Math.round(centerY - badgeH / 2))}px`;
-            wrap.style.bottom = "auto";
-            wrap.style.opacity = "1";
-            return;
+            const editorEl =
+              inputArea.querySelector("rich-textarea .ql-editor") ||
+              inputArea.querySelector("[contenteditable='true']") ||
+              inputArea.querySelector("rich-textarea") ||
+              inputArea.querySelector("textarea");
+            const eRect = editorEl ? editorEl.getBoundingClientRect() : null;
+            const pillRight = rightLeft - 10;
+            const pillLeft = pillRight - badgeW;
+            const pillTop = centerY - badgeH / 2;
+            const pillBottom = centerY + badgeH / 2;
+            const overlapsEditor =
+              (eRect &&
+                eRect.width > 0 &&
+                eRect.height > 0 &&
+                eRect.bottom > pillTop - 2 &&
+                eRect.top < pillBottom + 2 &&
+                eRect.right > pillLeft - 6 &&
+                eRect.left < pillRight + 2) ||
+              (!eRect && iRect.height < 84);
+
+            if (!overlapsEditor) {
+              wrap.style.left = "auto";
+              wrap.style.right = `${Math.max(12, Math.round(window.innerWidth - rightLeft + 10))}px`;
+              wrap.style.top = `${Math.max(8, Math.round(centerY - badgeH / 2))}px`;
+              wrap.style.bottom = "auto";
+              wrap.style.opacity = "1";
+              return;
+            }
           }
         }
 
         const aboveTop = Math.round(iRect.top - badgeH - 6);
         if (aboveTop >= 8) {
           wrap.style.left = "auto";
-          wrap.style.right = `${Math.max(12, Math.round(window.innerWidth - iRect.right))}px`;
+          wrap.style.right = `${Math.max(12, Math.round(window.innerWidth - iRect.right + 16))}px`;
           wrap.style.top = `${aboveTop}px`;
           wrap.style.bottom = "auto";
           wrap.style.opacity = "1";
