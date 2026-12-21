@@ -597,12 +597,33 @@
     return a.filter((el) => !a.some((o) => o !== el && o.contains(el)));
   }
 
+  const PROSE_SKIP_SEL = `model-thoughts, button, mat-icon, svg, style, script, .response-footer, .actions-container, #${HOST_ID}`;
+  const canonicalRespRoot = (el) => el?.closest?.("model-response, [data-test-id='model-response'], .response-container") || el;
+
+  function extractStableProse(el) {
+    const root = canonicalRespRoot(el);
+    if (!root) return "";
+    const proseRoot = root.querySelector?.("message-content, .model-response-text, .markdown") || root;
+    const parts = [];
+    const w = document.createTreeWalker(proseRoot, NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (!n.nodeValue || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        return n.parentElement?.closest?.(PROSE_SKIP_SEL) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let n;
+    while ((n = w.nextNode())) parts.push(n.nodeValue);
+    return parts.join(" ").replace(MARKER_REGEX, "").replace(/\s+/g, " ").trim().slice(0, 160);
+  }
+
   function getFp(el) {
-    let fp = el.getAttribute("data-gcb-fp");
-    if (fp) return fp;
-    const id = el.id || el.getAttribute("data-message-id") || el.closest("[data-turn-id]")?.getAttribute("data-turn-id");
-    fp = id ? `id:${id}` : `txt:${hashText((el.innerText || el.textContent || "").replace(MARKER_REGEX, "").replace(/\s+/g, " ").trim().slice(0, 140) || String(Date.now()))}`;
-    el.setAttribute("data-gcb-fp", fp);
+    const root = canonicalRespRoot(el);
+    if (!root) return "v2:unknown";
+    let fp = root.getAttribute("data-gcb-fp");
+    if (fp && fp.startsWith("v2:")) return fp;
+    const prose = extractStableProse(root);
+    fp = prose ? `v2:${hashText(prose)}` : `v2:turn:${Math.max(0, getResponseContainers().indexOf(root))}`;
+    root.setAttribute("data-gcb-fp", fp);
     return fp;
   }
 
@@ -671,23 +692,26 @@
     }
     const rec = getConvRecord(cid);
     let marked = 0, changed = false;
+    const hadLegacy = rec.seenKeys.some((k) => !k.startsWith("v2:"));
+    if (hadLegacy) { rec.seenKeys = rec.seenKeys.filter((k) => k.startsWith("v2:")); changed = true; }
     const mark = (el) => {
-      el.setAttribute("data-gcb-compact-hit", "1");
-      const fp = getFp(el);
+      const root = canonicalRespRoot(el);
+      if (!root) return;
+      const fp = getFp(root);
+      root.setAttribute("data-gcb-compact-hit", "1");
       if (!rec.seenKeys.includes(fp)) { rec.seenKeys.push(fp); changed = true; }
     };
     for (const el of getResponseContainers()) {
       const ns = collectNodes(el);
-      ns.forEach(stripNode);
-      if (ns.length || el.getAttribute("data-gcb-compact-hit") === "1") { marked += 1; mark(el); }
+      if (ns.length || el.getAttribute("data-gcb-compact-hit") === "1") { mark(el); ns.forEach(stripNode); marked += 1; }
     }
     for (const tn of collectNodes(document.body)) {
       const p = tn.parentElement;
-      const own = p?.closest(RESP_SEL) || p?.closest("article, section, [role='region'], .conversation-container") || p;
-      stripNode(tn);
+      const own = canonicalRespRoot(p?.closest(RESP_SEL) || p?.closest("article, section, [role='region'], .conversation-container") || p);
       if (own) mark(own);
+      stripNode(tn);
     }
-    const next = Math.max(rec.detectedCount || 0, rec.seenKeys.length, marked);
+    const next = hadLegacy ? Math.max(rec.seenKeys.length, marked) : Math.max(rec.detectedCount || 0, rec.seenKeys.length, marked);
     if (next !== (rec.detectedCount || 0)) { rec.detectedCount = next; changed = true; }
     if (changed) saveConvRecord(cid);
     renderUI();
