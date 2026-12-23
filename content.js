@@ -6,6 +6,7 @@
   const MIGRATED_KEY = "gcb_migrated_v2";
   const CONV_KEY_PREFIX = "gcb_v2:";
   const MARKER_REGEX = /\[CTX_COMPACT\]/g;
+  const MEME_TAG_REGEX = /\[表情\s*[:：]\s*[^\]]+\]/g;
   const HANDOFF_PROMPT =
     "请帮我把当前对话的核心结论、已修改的文件路径、未完成事项和下一步计划整理成一份精简交接摘要，方便我新开窗口无缝继续。";
 
@@ -613,16 +614,22 @@
     });
     let n;
     while ((n = w.nextNode())) parts.push(n.nodeValue);
-    return parts.join(" ").replace(MARKER_REGEX, "").replace(/\s+/g, " ").trim().slice(0, 160);
+    return parts
+      .join("")
+      .replace(MARKER_REGEX, "")
+      .replace(MEME_TAG_REGEX, "")
+      .replace(/[\s\u200b\u00a0]+/g, "")
+      .trim()
+      .slice(0, 160);
   }
 
   function getFp(el) {
     const root = canonicalRespRoot(el);
-    if (!root) return "v2:unknown";
+    if (!root) return "v3:unknown";
     let fp = root.getAttribute("data-gcb-fp");
-    if (fp && fp.startsWith("v2:")) return fp;
+    if (fp && fp.startsWith("v3:")) return fp;
     const prose = extractStableProse(root);
-    fp = prose ? `v2:${hashText(prose)}` : `v2:turn:${Math.max(0, getResponseContainers().indexOf(root))}`;
+    fp = prose ? `v3:${hashText(prose)}` : `v3:turn:${Math.max(0, getResponseContainers().indexOf(root))}`;
     root.setAttribute("data-gcb-fp", fp);
     return fp;
   }
@@ -692,8 +699,8 @@
     }
     const rec = getConvRecord(cid);
     let marked = 0, changed = false;
-    const hadLegacy = rec.seenKeys.some((k) => !k.startsWith("v2:"));
-    if (hadLegacy) { rec.seenKeys = rec.seenKeys.filter((k) => k.startsWith("v2:")); changed = true; }
+    const hadLegacy = rec.seenKeys.some((k) => !k.startsWith("v3:"));
+    if (hadLegacy) { rec.seenKeys = rec.seenKeys.filter((k) => k.startsWith("v3:")); changed = true; }
     const mark = (el) => {
       const root = canonicalRespRoot(el);
       if (!root) return;
